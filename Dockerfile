@@ -1,4 +1,3 @@
-FROM python:3.12-alpine
-WORKDIR /app
-COPY app.py .
-CMD ["python", "app.py"]
+FROM nginx:alpine
+COPY index.html /usr/share/nginx/html/index.html
+EXPOSE 80

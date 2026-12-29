@@ -1,0 +1,85 @@
+pipeline {
+    agent any
+
+    stages {
+        stage('Clone Repository') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Build New Version') {
+            steps {
+                sh 'docker build -t bluegreen-app:v2 .'
+            }
+        }
+
+        stage('Deploy Green') {
+            steps {
+                sh '''
+                docker rm -f green-app || true
+
+                docker run -d \
+                --name green-app \
+                --network bluegreen-network \
+                bluegreen-app:v2
+                '''
+            }
+        }
+
+        stage('Smoke Test') {
+            steps {
+                sh '''
+                docker exec bluegreen-proxy \
+                wget -qO- http://green-app/ | \
+                grep -q "Application Version 2"
+                '''
+            }
+        }
+
+        stage('Switch Traffic') {
+            steps {
+                sh '''
+                docker exec -i bluegreen-proxy sh -c \
+                'cat > /etc/nginx/conf.d/default.conf' <<'EOF'
+upstream application {
+    server green-app:80;
+}
+server {
+    listen 80;
+    location / {
+        proxy_pass http://application;
+    }
+}
+EOF
+
+                docker exec bluegreen-proxy nginx -t
+                docker exec bluegreen-proxy nginx -s reload
+                '''
+            }
+        }
+    }
+
+    post {
+        failure {
+            sh '''
+            docker exec -i bluegreen-proxy sh -c \
+            'cat > /etc/nginx/conf.d/default.conf' <<'EOF'
+upstream application {
+    server blue-app:80;
+}
+server {
+    listen 80;
+    location / {
+        proxy_pass http://application;
+    }
+}
+EOF
+
+            docker exec bluegreen-proxy nginx -t
+            docker exec bluegreen-proxy nginx -s reload
+            '''
+            echo 'ROLLBACK: Traffic restored to BLUE'
+        }
+    }
+}
